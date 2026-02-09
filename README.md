@@ -1,6 +1,6 @@
 # Competitor Scout
 
-CLI-first competitive research tool with a lightweight GUI preview.
+Teams waste time manually checking competitor sites as their product evolves. This CLI tool with a user interface option lets you set competitors once and ask natural‑language questions to research the feature decisions that your competitors make. It would use ChatGPT to compose workflows and dispatch Tinyfish Web agents to each competitor, extracts evidence, and returns a structured report so product decisions can be made faster and with less manual research.
 
 ## Requirements
 
