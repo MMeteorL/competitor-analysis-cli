@@ -37,18 +37,37 @@ export async function getRunStatus(runId: string): Promise<{
   result?: unknown;
   error?: string;
 }> {
-  const response = await fetch(`${TINYFISH_BASE_URL}/runs/${runId}`, {
-    headers: {
-      "X-API-Key": getApiKey(),
-    },
-  });
+  const maxAttempts = 3;
+  let attempt = 0;
+  let lastError: Error | null = null;
 
-  if (!response.ok) {
+  while (attempt < maxAttempts) {
+    attempt += 1;
+    const response = await fetch(`${TINYFISH_BASE_URL}/runs/${runId}`, {
+      headers: {
+        "X-API-Key": getApiKey(),
+      },
+    });
+
+    if (response.ok) {
+      return await response.json();
+    }
+
     const text = await response.text();
-    throw new Error(`Tinyfish status check failed (${response.status}): ${text}`);
+    const error = new Error(
+      `Tinyfish status check failed (${response.status}): ${text}`
+    );
+    lastError = error;
+
+    if (response.status >= 500 && attempt < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+      continue;
+    }
+
+    throw error;
   }
 
-  return await response.json();
+  throw lastError ?? new Error("Tinyfish status check failed");
 }
 
 export async function waitForCompletion(

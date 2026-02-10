@@ -63,6 +63,15 @@ function loadConfig() {
   return JSON.parse(fs.readFileSync(CONFIG_FILE, "utf-8"));
 }
 
+function normalizeQuotes(value) {
+  if (!value) return value;
+  return value
+    .replace(/[“”]/g, "\"")
+    .replace(/[‘’]/g, "'")
+    .replace(/^["']+|["']+$/g, "")
+    .trim();
+}
+
 function saveConfig(config) {
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
 }
@@ -125,11 +134,26 @@ async function tinyfishSubmit(url, goal) {
 
 async function tinyfishStatus(runId) {
   const apiKey = requireEnv("TINYFISH_API_KEY");
-  const res = await fetch(`${TINYFISH_BASE}/runs/${runId}`, {
-    headers: { "X-API-Key": apiKey },
-  });
-  if (!res.ok) throw new Error(`Tinyfish status failed: ${await res.text()}`);
-  return await res.json();
+  const maxAttempts = 3;
+  let attempt = 0;
+  let lastError = null;
+
+  while (attempt < maxAttempts) {
+    attempt += 1;
+    const res = await fetch(`${TINYFISH_BASE}/runs/${runId}`, {
+      headers: { "X-API-Key": apiKey },
+    });
+    if (res.ok) return await res.json();
+    const text = await res.text();
+    lastError = new Error(`Tinyfish status failed: ${text}`);
+    if (res.status >= 500 && attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, 1000 * attempt));
+      continue;
+    }
+    throw lastError;
+  }
+
+  throw lastError || new Error("Tinyfish status failed");
 }
 
 async function tinyfishCancel(runId) {
@@ -142,18 +166,17 @@ async function tinyfishCancel(runId) {
   return await res.json();
 }
 
-async function tinyfishWait(runId, label) {
-  let dots = 0;
+async function tinyfishWait(runId, label, onStatus) {
+  const seen = new Set();
   while (true) {
     const run = await tinyfishStatus(runId);
     if (["COMPLETED", "FAILED", "CANCELLED"].includes(run.status)) {
-      process.stdout.write("\n");
       return run;
     }
-    dots = (dots + 1) % 4;
-    process.stdout.write(
-      `\r${c("dim", new Date().toLocaleTimeString("en-US", { hour12: false }))} ${c("yellow", "POLL")} ${label}: ${run.status}${".".repeat(dots)}   `
-    );
+    if (!seen.has(run.status)) {
+      seen.add(run.status);
+      if (onStatus) onStatus(run.status, label);
+    }
     await new Promise((r) => setTimeout(r, 3000));
   }
 }
@@ -193,7 +216,8 @@ IMPORTANT:
 - "Competitors" means the companies listed below (the user's competitors), not the competitors of those companies.
 - Only use the provided competitor list. Do not invent new companies.
 - Make goals detailed and specific.
-- You may modify the URL to a more specific subpage.`;
+- You may modify the URL to a more specific subpage.
+- Ask the browsing agent to capture source URLs (including child pages it visits) where it finds evidence.`;
 
   const user = `Competitors:\n${list}\n\nResearch question: "${question}"\n\nFor each competitor, return a JSON object with a "goals" array containing objects with:\n- "competitor_name"\n- "competitor_url" (can be a specific subpage)\n- "goal" (detailed agent instructions)\n\nReturn ONLY the JSON object.`;
 
@@ -213,7 +237,7 @@ IMPORTANT:
 
 async function summarizeResult(name, question, rawResult) {
   const system =
-    "You are a competitive research analyst. Summarize the extracted data into clear, concise findings. Use bullet points. Keep under 200 words.";
+    "You are a competitive research analyst. Summarize the extracted data into clear, concise findings. Use bullet points. Keep under 200 words. Do not include URLs or a Sources section.";
   const user = `Research question: "${question}"\nCompetitor: ${name}\n\nRaw data:\n${JSON.stringify(rawResult, null, 2)}\n\nProvide a clear summary.`;
 
   return openaiChat([
@@ -255,6 +279,27 @@ function cmdInit() {
   info('Add competitors with: node cli/scout.mjs add --name "Name" --url "https://..."');
 }
 
+function cmdClear() {
+  const config = loadConfig();
+  if (!config.competitors.length) {
+    warn("No competitors to clear.");
+    return;
+  }
+  config.competitors = [];
+  saveConfig(config);
+  ok("Removed all competitors.");
+}
+
+function cmdReset() {
+  if (fs.existsSync(CONFIG_FILE)) {
+    fs.unlinkSync(CONFIG_FILE);
+  }
+  if (fs.existsSync(RUNS_FILE)) {
+    fs.unlinkSync(RUNS_FILE);
+  }
+  ok("Reset CLI state (.scout.json and .scout-runs.json removed).");
+}
+
 function cmdAdd(args) {
   const nameIdx = args.indexOf("--name");
   const urlIdx = args.indexOf("--url");
@@ -262,8 +307,8 @@ function cmdAdd(args) {
     error('Usage: scout add --name "Name" --url "https://..."');
     process.exit(1);
   }
-  const name = args[nameIdx + 1];
-  let url = args[urlIdx + 1];
+  const name = normalizeQuotes(args[nameIdx + 1]);
+  let url = normalizeQuotes(args[urlIdx + 1]);
   if (!url.startsWith("http")) url = `https://${url}`;
 
   const config = loadConfig();
@@ -293,7 +338,7 @@ function cmdRemove(args) {
     error('Usage: scout remove --name "Name"');
     process.exit(1);
   }
-  const name = args[nameIdx + 1].toLowerCase();
+  const name = normalizeQuotes(args[nameIdx + 1]).toLowerCase();
   const config = loadConfig();
   const before = config.competitors.length;
   config.competitors = config.competitors.filter(
@@ -340,68 +385,92 @@ async function cmdResearch(args) {
   }
   console.log();
 
-  // Step 2: Submit all runs
+  // Step 2: Submit all runs concurrently
   info("Dispatching Tinyfish agents...");
-  const runs = [];
   const storedRuns = loadRuns();
-
-  for (const goal of goals) {
+  const runPromises = goals.map(async (goal, index) => {
     const comp = config.competitors.find(
       (c) => c.name.toLowerCase() === goal.competitor_name.toLowerCase()
-    ) || config.competitors[goals.indexOf(goal)];
+    ) || config.competitors[index];
+    const compIndex = config.competitors.findIndex((c) => c.id === comp.id);
+    const runGoal =
+      typeof goal.goal === "string" && goal.goal.trim()
+        ? goal.goal.trim()
+        : `Find information on "${question}" for ${comp.name}.`;
+    const goalWithSources = `${runGoal}\n\nWhen you find evidence, list the exact source URLs (including child pages you visited) in a "sources" list.`;
 
     try {
-      const runId = await tinyfishSubmit(goal.competitor_url, goal.goal);
-      runs.push({ comp, goal: goal.goal, runId });
+      const runId = await tinyfishSubmit(goal.competitor_url, goalWithSources);
       storedRuns.runs.push({
         runId,
         competitor: comp.name,
-        goal: goal.goal,
+        goal: goalWithSources,
         url: goal.competitor_url,
         createdAt: new Date().toISOString(),
       });
       saveRuns(storedRuns);
       ok(`${comp.name}: dispatched (${runId.slice(0, 8)}...)`);
+      return { comp, goal: goalWithSources, runId, compIndex };
     } catch (err) {
       error(`${comp.name}: failed to dispatch - ${err.message}`);
+      return null;
     }
-  }
+  });
+
+  const runs = (await Promise.all(runPromises)).filter(Boolean);
 
   console.log();
 
-  // Step 3: Wait for all
+  // Step 3: Wait for all concurrently
   info("Waiting for agents to complete...");
-  const completedResults = [];
-
-  for (const run of runs) {
-    const result = await tinyfishWait(run.runId, run.comp.name);
-
-    if (result.status === "COMPLETED" && result.result) {
-      ok(`${run.comp.name}: completed`);
-
-      info(`Summarizing ${run.comp.name} findings...`);
-      const summary = await summarizeResult(
-        run.comp.name,
-        question,
-        result.result
-      );
-
-      console.log();
-      console.log(`${c("bold", c("green", `--- ${run.comp.name} ---`))}`);
-      console.log(summary);
-      console.log();
-
-      completedResults.push({
-        name: run.comp.name,
-        summary,
-        rawResult: result.result,
+  const runResults = await Promise.all(
+    runs.map(async (run) => {
+      const result = await tinyfishWait(run.runId, run.comp.name, (status, label) => {
+        info(`${label}: ${status}`);
       });
-    } else {
+      return { run, result };
+    })
+  );
+
+  // Step 4: Summarize after all complete (input order)
+  const completedResults = [];
+  const summaries = await Promise.all(
+    runResults.map(async ({ run, result }) => {
+      if (result.status === "COMPLETED" && result.result) {
+        const summary = await summarizeResult(
+          run.comp.name,
+          question,
+          result.result
+        );
+        return {
+          name: run.comp.name,
+          summary,
+          rawResult: result.result,
+          compIndex: run.compIndex,
+        };
+      }
       error(
         `${run.comp.name}: ${result.status}${result.error ? ` - ${result.error}` : ""}`
       );
-    }
-  }
+      return null;
+    })
+  );
+
+  summaries
+    .filter(Boolean)
+    .sort((a, b) => a.compIndex - b.compIndex)
+    .forEach((item) => {
+      ok(`${item.name}: completed`);
+      console.log();
+      console.log(`${c("bold", c("green", `--- ${item.name} ---`))}`);
+      console.log(item.summary);
+      console.log();
+      completedResults.push({
+        name: item.name,
+        summary: item.summary,
+        rawResult: item.rawResult,
+      });
+    });
 
   // Step 4: Generate report
   if (completedResults.length > 0) {
@@ -505,6 +574,10 @@ async function main() {
     case "rm":
       cmdRemove(args.slice(1));
       break;
+    case "clear":
+    case "rm-all":
+      cmdClear();
+      break;
     case "research":
     case "ask":
       await cmdResearch(args.slice(1));
@@ -515,6 +588,9 @@ async function main() {
     case "cancel":
       await cmdCancel(args.slice(1));
       break;
+    case "reset":
+      cmdReset();
+      break;
     default:
       console.log();
       console.log(`${c("bold", "Usage:")}`);
@@ -522,9 +598,11 @@ async function main() {
       console.log(`  ${c("green", "add")} --name "X" --url "https://x"  Add a competitor`);
       console.log(`  ${c("green", "list")}                              List competitors`);
       console.log(`  ${c("green", "remove")} --name "X"                   Remove a competitor`);
+      console.log(`  ${c("green", "clear")}                             Remove all competitors`);
       console.log(`  ${c("green", "runs")}                              List recorded runs`);
       console.log(`  ${c("green", "cancel")} [--run "RUN_ID"]           Cancel latest or specified run`);
       console.log(`  ${c("green", "research")} "your question"            Run competitive research`);
+      console.log(`  ${c("green", "reset")}                             Reset CLI state files`);
       console.log();
       console.log(`${c("bold", "Environment variables:")}`);
       console.log(`  OPENAI_API_KEY     OpenAI API key`);

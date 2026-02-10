@@ -59,6 +59,7 @@ IMPORTANT:
 - Only use the provided competitor list. Do not invent new companies.
 - Goals must be specific and detailed so the agent knows exactly what to look for.
 - If the question is about pricing, direct it to the pricing page and extract plan details.
+- Ask the browsing agent to capture source URLs (including child pages it visits) where it finds evidence.
 
 You may modify the competitor URL to point to a more specific page (e.g., /login, /pricing, /features) if that would help the agent find the information faster.`;
 
@@ -98,7 +99,9 @@ export async function summarizeCompetitorResult(
   question: string,
   rawResult: unknown
 ): Promise<string> {
-  const systemPrompt = `You are a competitive research analyst. Summarize the raw data extracted from a competitor's website into a clear, concise finding related to the research question. Be specific and factual. Use bullet points for lists. Keep it under 200 words.`;
+  const systemPrompt = `You are a competitive research analyst. Summarize the raw data extracted from a competitor's website into a clear, concise finding related to the research question. Be specific and factual. Use bullet points for lists. Keep it under 200 words.
+
+Do not include URLs or a Sources section in the summary.`;
 
   const userPrompt = `Research question: "${question}"
 Competitor: ${competitorName}
@@ -126,7 +129,7 @@ export async function generateComparisonReport(
 
 1. **Executive Summary** - 2-3 sentence overview of findings
 2. **Per-Competitor Findings** - Key findings for each competitor
-3. **Comparison Table** - A markdown table comparing the key attributes across competitors
+3. **Comparison Table** - A markdown table comparing the key attributes across competitors (use standard pipe table syntax). If a table is not appropriate, omit this section.
 4. **Key Insights** - Notable patterns, gaps, or opportunities
 
 Be concise, factual, and actionable. Use markdown formatting for readability.`;

@@ -39,6 +39,8 @@ The CLI lives in `cli/scout.mjs`.
   - `node cli/scout.mjs list`
 - Remove a competitor:
   - `node cli/scout.mjs remove --name "Notion"`
+- Remove all competitors:
+  - `node cli/scout.mjs clear`
 - Run research:
   - `node cli/scout.mjs research "What sign-in methods do my competitors support?"`
 - List past runs:
@@ -47,6 +49,28 @@ The CLI lives in `cli/scout.mjs`.
   - `node cli/scout.mjs cancel`
 - Cancel a specific run:
   - `node cli/scout.mjs cancel --run "RUN_ID"`
+- Reset CLI state:
+  - `node cli/scout.mjs reset`
+
+## Help
+
+Use straight quotes in the terminal. Smart quotes (like “ ”) can cause `dquote>` prompts.
+
+```
+node cli/scout.mjs
+```
+
+Commands:
+
+- `init` — create `.scout.json`
+- `add` — add a competitor (`--name`, `--url`)
+- `list` — list competitors (alias: `ls`)
+- `remove` — remove a competitor by name (alias: `rm`)
+- `clear` — remove all competitors (alias: `rm-all`)
+- `research` — run research (alias: `ask`)
+- `runs` — list recorded runs
+- `cancel` — cancel latest or `--run` by id
+- `reset` — delete `.scout.json` and `.scout-runs.json`
 
 ## Notes
 

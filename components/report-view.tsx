@@ -19,6 +19,8 @@ function MarkdownBlock({ content }: { content: string }) {
   return (
     <div className="flex flex-col gap-1 font-mono text-sm leading-relaxed">
       {lines.map((line, i) => {
+        const isSeparatorOnly = /^[\s\-|:]+$/.test(line.trim());
+        if (isSeparatorOnly) return null;
         if (line.startsWith("# ")) {
           return (
             <h1
@@ -120,6 +122,156 @@ function renderInlineMarkdown(text: string): React.ReactNode {
   });
 }
 
+type SourceLink = { url: string; title?: string };
+
+function extractSources(raw: unknown): SourceLink[] {
+  const seen = new Map<string, string | undefined>();
+  const visited = new Set<unknown>();
+  const sourceKeys = new Set([
+    "sources",
+    "source_urls",
+    "sourceUrls",
+    "source_links",
+    "sourceLinks",
+  ]);
+
+  function addSource(url: string, title?: string) {
+    const cleaned = url.replace(/[.,]$/, "");
+    if (!seen.has(cleaned)) {
+      seen.set(cleaned, title);
+      return;
+    }
+    if (!seen.get(cleaned) && title) {
+      seen.set(cleaned, title);
+    }
+  }
+
+  function parseList(list: unknown[]) {
+    for (const item of list) {
+      if (typeof item === "string") {
+        addSource(item);
+        continue;
+      }
+      if (item && typeof item === "object") {
+        const obj = item as Record<string, unknown>;
+        const url =
+          typeof obj.url === "string"
+            ? obj.url
+            : typeof obj.source_url === "string"
+              ? obj.source_url
+              : undefined;
+        const title =
+          typeof obj.title === "string"
+            ? obj.title
+            : typeof obj.name === "string"
+              ? obj.name
+              : typeof obj.feature_detail === "string"
+                ? obj.feature_detail
+                : typeof obj.featureDetail === "string"
+                  ? obj.featureDetail
+                  : undefined;
+        if (url) addSource(url, title);
+      }
+    }
+  }
+
+  function walk(value: unknown, depth: number) {
+    if (depth > 6) return;
+    if (!value || typeof value === "boolean" || typeof value === "number") return;
+    if (visited.has(value)) return;
+
+    if (Array.isArray(value)) {
+      visited.add(value);
+      value.forEach((item) => walk(item, depth + 1));
+      return;
+    }
+
+    if (typeof value === "object") {
+      visited.add(value);
+      const record = value as Record<string, unknown>;
+      Object.entries(record).forEach(([key, val]) => {
+        if (sourceKeys.has(key) && Array.isArray(val)) {
+          parseList(val);
+        } else {
+          walk(val, depth + 1);
+        }
+      });
+    }
+  }
+
+  walk(raw, 0);
+
+  return Array.from(seen.entries()).map(([url, title]) => ({
+    url,
+    title,
+  }));
+}
+
+function formatSourceLabel(url: string) {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, "");
+    const path = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+    return `${host}${path}`;
+  } catch {
+    return url;
+  }
+}
+
+function SourcesButton({ sources }: { sources: SourceLink[] }) {
+  const [open, setOpen] = useState(false);
+
+  if (sources.length === 0) return null;
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground font-mono text-xs transition-colors self-start"
+      >
+        <span className="text-emerald-400/80">●</span>
+        sources ({sources.length})
+      </button>
+      {open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-xl rounded-md border border-border/40 bg-background p-4">
+            <div className="flex items-center justify-between mb-2">
+              <span className="font-mono text-sm text-foreground">
+                source links
+              </span>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="text-muted-foreground hover:text-foreground font-mono text-xs"
+              >
+                close
+              </button>
+            </div>
+            <div className="max-h-64 overflow-y-auto text-xs font-mono">
+              {sources.map((source, i) => (
+                <div key={`${source.url}-${i}`} className="py-1">
+                  <a
+                    href={source.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-emerald-400 hover:underline break-all"
+                    title={source.url}
+                  >
+                    {source.title?.trim()
+                      ? source.title
+                      : formatSourceLabel(source.url)}
+                  </a>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function RawJsonViewer({ data }: { data: unknown }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -168,7 +320,12 @@ export function ReportView({ report, summaries }: ReportViewProps) {
                 {s.competitor}
               </span>
               <MarkdownBlock content={s.message} />
-              {s.data && (
+              {Boolean(s.data) && (
+                <SourcesButton
+                  sources={extractSources((s.data as { rawResult: unknown }).rawResult)}
+                />
+              )}
+              {Boolean(s.data) && (
                 <RawJsonViewer
                   data={(s.data as { rawResult: unknown }).rawResult}
                 />
